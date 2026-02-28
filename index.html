@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Hydraulický kalkulátor – válec/průtok/tlak/výkon</title>
+  <style>
+    body { font-family: system-ui, Arial, sans-serif; margin: 24px; max-width: 980px; }
+    h1 { font-size: 20px; margin-bottom: 8px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .card { border: 1px solid #ddd; border-radius: 12px; padding: 16px; }
+    label { display: block; font-size: 13px; margin-top: 10px; }
+    input, select { width: 100%; padding: 10px; margin-top: 6px; border-radius: 10px; border: 1px solid #ccc; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .btn { margin-top: 14px; padding: 10px 12px; border-radius: 10px; border: 1px solid #111; background: #111; color: #fff; cursor: pointer; }
+    .btn:active { transform: translateY(1px); }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    td { padding: 8px 0; border-bottom: 1px solid #eee; vertical-align: top; }
+    td:first-child { color: #444; width: 55%; }
+    .muted { color: #666; font-size: 12px; line-height: 1.35; }
+    .warn { color: #9a4; }
+    .err { color: #c33; font-weight: 600; }
+    @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <h1>Hydraulický kalkulátor (válec + průtok + zatížení)</h1>
+  <div class="muted">
+    Základní model: v = Q/A, p = F/A, P_h = p·Q. Výkon motoru ~ P_h / (η_pump·η_motor).<br>
+    Jednotky: D,d [mm], Q [l/min], F [kN] nebo m [kg], L [mm].
+  </div>
+
+  <div class="grid" style="margin-top:16px;">
+    <div class="card">
+      <h2 style="font-size:16px;margin:0 0 6px;">Vstupy</h2>
+
+      <div class="row">
+        <div>
+          <label>Průměr válce D [mm]</label>
+          <input id="D" type="number" value="90" min="1" step="0.1">
+        </div>
+        <div>
+          <label>Průměr pístnice d [mm]</label>
+          <input id="d" type="number" value="50" min="0" step="0.1">
+        </div>
+      </div>
+
+      <div class="row">
+        <div>
+          <label>Průtok Q [l/min]</label>
+          <input id="Q" type="number" value="20" min="0" step="0.01">
+        </div>
+        <div>
+          <label>Zdvih L [mm] (pro čas)</label>
+          <input id="L" type="number" value="400" min="0" step="1">
+        </div>
+      </div>
+
+      <label>Režim</label>
+      <select id="mode">
+        <option value="extend">Výsuv (plocha pístu)</option>
+        <option value="retract">Zasunutí (kruhová mezikruží)</option>
+      </select>
+
+      <label>Zatížení – zadáš buď sílu F, nebo hmotnost m</label>
+      <div class="row">
+        <div>
+          <label>Síla F [kN]</label>
+          <input id="F" type="number" value="20" min="0" step="0.01">
+        </div>
+        <div>
+          <label>Hmotnost m [kg] (alternativa)</label>
+          <input id="m" type="number" value="" min="0" step="0.1" placeholder="nepovinné">
+        </div>
+      </div>
+
+      <label>Účinnost čerpadla η<sub>p</sub> (0–1)</label>
+      <input id="etaP" type="number" value="0.85" min="0.01" max="1" step="0.01">
+
+      <label>Účinnost motoru/pohonu η<sub>m</sub> (0–1)</label>
+      <input id="etaM" type="number" value="0.90" min="0.01" max="1" step="0.01">
+
+      <button class="btn" onclick="calc()">Spočítat</button>
+      <div id="msg" class="muted" style="margin-top:10px;"></div>
+    </div>
+
+    <div class="card">
+      <h2 style="font-size:16px;margin:0 0 6px;">Výsledky</h2>
+      <div id="out"></div>
+      <div class="muted warn" style="margin-top:10px;">
+        Pozn.: Nezahrnuje tlakové ztráty (ventily, potrubí), dynamiku, tření vedení ani rozdíly při spouštění (přetlak / přetěžování).
+      </div>
+    </div>
+  </div>
+
+<script>
+function fmt(x, digits=3) {
+  if (!isFinite(x)) return "—";
+  return Number(x).toLocaleString("cs-CZ", { maximumFractionDigits: digits });
+}
+
+function calc() {
+  const g = 9.81;
+
+  const Dmm = parseFloat(document.getElementById("D").value);
+  const dmm = parseFloat(document.getElementById("d").value);
+  const Qlpm = parseFloat(document.getElementById("Q").value);
+  const Lmm = parseFloat(document.getElementById("L").value);
+  const mode = document.getElementById("mode").value;
+
+  const FkN = parseFloat(document.getElementById("F").value);
+  const mkg_raw = document.getElementById("m").value;
+  const mkg = mkg_raw === "" ? NaN : parseFloat(mkg_raw);
+
+  const etaP = parseFloat(document.getElementById("etaP").value);
+  const etaM = parseFloat(document.getElementById("etaM").value);
+
+  const msg = document.getElementById("msg");
+  const out = document.getElementById("out");
+  msg.innerHTML = "";
+  out.innerHTML = "";
+
+  if (!(Dmm > 0) || !(dmm >= 0) || !(Qlpm >= 0)) {
+    msg.innerHTML = `<span class="err">Zkontroluj vstupy (D, d, Q).</span>`;
+    return;
+  }
+  if (dmm >= Dmm) {
+    msg.innerHTML = `<span class="err">d musí být menší než D.</span>`;
+    return;
+  }
+  if (!(etaP > 0 && etaP <= 1) || !(etaM > 0 && etaM <= 1)) {
+    msg.innerHTML = `<span class="err">Účinnosti musí být v rozsahu (0, 1].</span>`;
+    return;
+  }
+
+  // unit conversions
+  const D = Dmm / 1000.0; // m
+  const d = dmm / 1000.0; // m
+  const Q = Qlpm / 1000.0 / 60.0; // m^3/s
+  const L = (Lmm > 0 ? Lmm / 1000.0 : NaN); // m
+
+  // areas
+  const A_piston = Math.PI * D*D / 4.0;                // m^2
+  const A_annulus = Math.PI * (D*D - d*d) / 4.0;       // m^2
+  const A = (mode === "extend") ? A_piston : A_annulus;
+
+  // load force
+  let F = NaN;
+  let loadInfo = "";
+  if (isFinite(mkg) && mkg > 0) {
+    F = mkg * g; // N
+    loadInfo = `Zatížení z hmotnosti: m = ${fmt(mkg, 2)} kg ⇒ F ≈ ${fmt(F/1000, 2)} kN`;
+  } else if (isFinite(FkN) && FkN >= 0) {
+    F = FkN * 1000.0; // N
+    loadInfo = `Zatížení ze síly: F = ${fmt(FkN, 2)} kN`;
+  } else {
+    F = 0;
+    loadInfo = `Zatížení: nezadáno ⇒ F = 0 kN`;
+  }
+
+  // kinematics
+  const v = (A > 0) ? (Q / A) : NaN; // m/s
+  const v_mm_s = v * 1000.0;
+
+  // stroke time
+  const t = (isFinite(L) && L > 0 && v > 0) ? (L / v) : NaN;
+
+  // pressure
+  const pPa = (A > 0) ? (F / A) : NaN;
+  const pBar = pPa / 1e5;
+
+  // powers
+  const Ph = pPa * Q;        // W
+  const Ph_kW = Ph / 1000.0; // kW
+  const Pmotor_kW = (etaP*etaM > 0) ? (Ph_kW / (etaP * etaM)) : NaN;
+
+  const A_cm2 = A * 1e4; // m^2 -> cm^2
+
+  const modeLabel = (mode === "extend") ? "Výsuv" : "Zasunutí";
+  const areaLabel = (mode === "extend") ? "A_pístu" : "A_mezikruží";
+
+  out.innerHTML = `
+    <table>
+      <tr><td>Režim</td><td><b>${modeLabel}</b></td></tr>
+      <tr><td>${areaLabel} [cm²]</td><td><b>${fmt(A_cm2, 2)}</b></td></tr>
+      <tr><td>Rychlost pístu v [mm/s]</td><td><b>${fmt(v_mm_s, 2)}</b></td></tr>
+      <tr><td>Rychlost pístu v [m/s]</td><td>${fmt(v, 4)}</td></tr>
+      <tr><td>Čas zdvihu t [s]</td><td><b>${isFinite(t) ? fmt(t, 2) : "—"}</b></td></tr>
+      <tr><td>Tlak p [bar]</td><td><b>${fmt(pBar, 2)}</b></td></tr>
+      <tr><td>Hydraulický výkon P<sub>h</sub> [kW]</td><td><b>${fmt(Ph_kW, 3)}</b></td></tr>
+      <tr><td>Odhad výkonu motoru P<sub>m</sub> [kW]</td><td><b>${fmt(Pmotor_kW, 3)}</b></td></tr>
+    </table>
+    <div class="muted" style="margin-top:10px;">${loadInfo}</div>
+  `;
+
+  msg.innerHTML = `Tip: Pokud chceš zahrnout ztráty, přičti Δp z potrubí/armatur a použij p_total = p + Δp.`;
+}
+</script>
+</body>
+</html>
